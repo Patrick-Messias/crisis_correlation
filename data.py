@@ -1,6 +1,20 @@
 import polars as pl, yfinance as yf
 
-def load_yf(ticker, price, timeframe, start, end):
+timeframe_dict = {
+    "1d": {"1d", "d1", "d", "daily", "day", "1 day"},
+    "1w": {"1w", "w1", "w", "weekly", "week", "1 week"},
+    "1m": {"1m", "m1", "m", "1mo", "monthly", "month", "1 month"},
+}
+
+
+def normalize_timeframe(timeframe: str) -> str:
+    normalized = timeframe.strip().casefold()
+    for canonical, aliases in timeframe_dict.items():
+        if normalized == canonical or normalized in aliases:
+            return canonical
+    raise ValueError(f"Unsupported timeframe: {timeframe!r}")
+
+def load_yf(ticker, price, timeframe, start, end, output="price"):
     tic = yf.Ticker(ticker)
     df = tic.history(interval=timeframe, start=start, end=end, auto_adjust=True)
     if df.empty: return None
@@ -9,24 +23,37 @@ def load_yf(ticker, price, timeframe, start, end):
     for col in df.columns: # Needs to check each column because of typo differences
         if col.lower() == price.lower():
             price_col = col
-            break 
+            break
+
     if price_col is None: return None
 
     df = df[[price_col]].rename(columns={price_col: ticker})
+
+    if output == "pct_change":
+        df[ticker] = df[ticker].pct_change(fill_method=None).fillna(0)
+    elif output == "cumulative_return":
+        returns = df[ticker].pct_change(fill_method=None).fillna(0)
+        df[ticker] = ((1 + returns).cumprod() - 1) * 100
+    elif output != "price":
+        raise ValueError(
+            f"Unsupported output: {output!r}. "
+            "Use 'price', 'pct_change', or 'cumulative_return'."
+        )
+
     df = df.rename_axis("date").reset_index()
 
     return pl.from_pandas(df) if not df.empty else None
 
-def load_fred(ticker, price, timeframe, start, end):
-    df = None
-    return df if not df.empty else None
+def load_fred(ticker, price, timeframe, start, end, output="price"):
+    return None
 
 met_list = [load_yf, load_fred]
-def load_data(data: pl.DataFrame, ticker: str, price: str="close", timeframe="1d", start: str="2000-01-01", end: str=None): # Returns df with each column a ticker and each line a price
+def load_data(data: pl.DataFrame, ticker: str, price: str="close", timeframe="1d", start: str="2000-01-01", end: str=None, output: str="price"): # Returns df with each column a ticker and each line a price
     df = None
+    timeframe = normalize_timeframe(timeframe)
     
     for met in met_list:
-        if df is None: df = met(ticker, price, timeframe, start, end)
+        if df is None: df = met(ticker, price, timeframe, start, end, output)
 
     if df is None:
         print("No data found for ticker:", ticker)
@@ -43,15 +70,6 @@ def load_data(data: pl.DataFrame, ticker: str, price: str="close", timeframe="1d
         ).sort("date")
 
     return data
-
-tickers = ["AAPL", "MSFT", "GOOG"]
-data = pl.DataFrame()
-
-for tic in tickers:
-    data = load_data(data, tic)
-
-print(data.fill_null(0))
-
 
 
 
