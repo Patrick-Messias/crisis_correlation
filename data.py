@@ -65,7 +65,7 @@ def load_data(data: pl.DataFrame, ticker: str, price: str="close", timeframe="1d
         data = data.join(
             df,
             on="date",
-            how="outer",
+            how="full",
             coalesce=True
         ).sort("date")
 
