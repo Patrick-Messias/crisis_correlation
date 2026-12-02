@@ -1,12 +1,15 @@
 import matplotlib.pyplot as plt, polars as pl
 
 # Plots lines (Expects polars df with "date" column and each other column a ticker)
-def plot_lines(data: pl.DataFrame, crises: bool=True, market_regimes: pl.DataFrame=None, title: str="", xlabel: str="Date", ylabel: str="Price"):
+def plot_lines(data: pl.DataFrame, specific_column: str, crises: bool=True, market_regimes: pl.DataFrame=None, title: str="", xlabel: str="Date", ylabel: str="Price"):
     plt.figure(figsize=(12, 6))
 
-    for col in data.columns:
-        if col != "date":
-            plt.plot(data["date"].to_numpy(), data[col].to_numpy(), label=col)
+    if specific_column and specific_column in data.columns:
+        plt.plot(data["date"].to_numpy(), data[specific_column].to_numpy(), label=specific_column)
+    else:
+        for col in data.columns:
+            if col != "date":
+                plt.plot(data["date"].to_numpy(), data[col].to_numpy(), label=col)
 
     # Vertical lines to mark important events (2008, Covid-19) 
     if crises:

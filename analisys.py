@@ -1,4 +1,6 @@
-import polars as pl
+import polars as pl, numpy as np
+from plots import plot_lines
+from scipy.optimize import minimize
 
 # Metrics (sharpe, sortino, drawdown)
 # risk-free rate (\(R_{f}\)) in the Sharpe ratio is typically represented by the yield on short-term government 
@@ -44,72 +46,121 @@ def calculate_analysis(data, corr_window=30, ma_window=200, threshold=0.0, risk_
 
 # Creates a portfolio with equal weights or adjusted by ATR of all tickers and calculates the rolling correlation of the portfolio with each ticker
 
-def calculate_portfolio_correlation(data, equal_weighted=True, corr_window=30, price_input="close"): # data contains returns of all tickers 
-    # Identifies data's tickers
+# def calculate_portfolio_correlation(data, price_input="close"): # data contains returns of all tickers 
+#     # Identifies data's tickers
+#     tickers = [col for col in data.columns if col not in ['date']]
+
+#     # Garantees ordering by date and calculates daily returns if price_input is "close"
+#     if "date" not in data.columns:
+#         raise ValueError("DataFrame must contain a 'date' column.")
+
+#     returns = data.sort("date").select(
+#         [pl.col("date")] + (
+#             [pl.col(t).pct_change().alias(t) for t in tickers] if price_input == "close" 
+#             else [pl.col(t) for t in tickers]
+#         )
+#     )
+
+#     corr = returns.with_columns(pl.col(pl.Float32, pl.Float64).replace({float("inf"): 0.0,
+#                                                                            float("-inf"): 0.0}))
+
+#     return corr, tickers
+
+
+def calculate_portfolio_correlation_and_return(data, equal_weighted=True, corr_window=30):
+    if corr_window < 2:
+        raise ValueError("corr_window must be greater or equal to 2.")
+    if data.is_empty() or "date" not in data.columns:
+        raise ValueError("DataFrame must contain a 'date' column and at least one ticker column.")
+
+    # Gets tickers from data
     tickers = [col for col in data.columns if col not in ['date']]
+    
+    # Keeps date where all assets have price data 
+    prices = data.sort("date").select(
+        ["date"] + tickers
+    ).drop_nulls(subset=tickers)
 
-    # Garantees ordering by date and calculates daily returns if price_input is "close"
-    if "date" not in data.columns:
-        raise ValueError("DataFrame must contain a 'date' column.")
-
-    returns = data.sort("date").select(
-        [pl.col("date")] + (
-            [pl.col(t).pct_change().alias(t) for t in tickers] if price_input == "close" 
-            else [pl.col(t) for t in tickers]
-        )
-    )
-
-    returns = returns.with_columns(pl.col(pl.Float32, pl.Float64).replace({float("inf"): 0.0,
-                                                                           float("-inf"): 0.0}))
-
-    if equal_weighted: # Horizontal average between all tickers
-        return returns.select([
-            pl.col("date"),
-            pl.mean_horizontal(tickers).alias("portfolio_return"),
-        ])
-
-
-    # Calculates moving volatility (std) of returns and applies shift to avoid look-ahead bias
-    inv_vol_exprs = [
-        (1.0 / pl.col(t).rolling_std(window_size=corr_window).shift(1)).alias(t)
-        for t in tickers
-    ]
-    inv_vols = returns.select([pl.col("date")] + inv_vol_exprs)
-
-    # Normalizes horizontal weights so that they sum up to 1
-    row_sum = pl.sum_horizontal(tickers)
-    weights = inv_vols.select(
-        [pl.col("date")] + [(pl.col(t) / row_sum).alias(t) for t in tickers]
-    )
-
-    # Multiplies returns by weights to get the fictional portfolio return
-    weighted_returns = returns.join(weights, on="date", suffix="_weight").select(
-        [
-            pl.col("date"),
-            pl.sum_horizontal(
-                [pl.col(t) * pl.col(f"{t}_weight") for t in tickers]
-            ).alias("portfolio_return"),
+    returns = prices.select(
+        ["date"] + [
+            pl.col(t).pct_change().alias(t)
+            for t in tickers
         ]
-    )
+    ).drop_nulls(subset=tickers)
 
-    return weighted_returns
+    values = returns.select(tickers).to_numpy()
+    asset_count = len(tickers)
+    portfolio_returns = []
+
+    for i, curr_ret in enumerate(values):
+        if i < corr_window: # Equal weighting if there's not enough data for correlation calculation
+            weights = np.full(asset_count, 1 / asset_count)
+        else: # Calculates weights based on correlation matrix
+            history = values[i-corr_window : i]
+            covariance = np.atleast_2d(np.cov(history, rowvar=False))
+            covariance += np.eye(asset_count) * 1e-12
+
+            result = minimize(
+                fun=lambda w: w @ covariance @ w,
+                x0=np.full(asset_count, 1/asset_count),
+                method='SLSQP',
+                bounds=[(0.0, 1.0)] * asset_count,
+                constraints=[{"type": "eq", "fun": lambda w: w.sum()-1.0}],
+            )
+            if not result.success:
+                raise RuntimeError(f"Optimization failed: {result.message}")
+            weights = result.x
+
+        portfolio_returns.append(float(curr_ret @ weights))
+
+    return returns.select("date").with_columns(
+        pl.Series("portfolio_return", portfolio_returns)
+    ), tickers
 
 
 # Simulates portfolio returns based on return of calculate_portfolio_correlation, simulating drawdown account stop loss
-def simulate_portfolio_account(portfolio_return, max_dd=0.9): 
+def simulate_portfolio_account(portfolio_return, init_capital=100000.0, max_dd=0.9): 
     if portfolio_return.is_empty() or "portfolio_return" not in portfolio_return.columns:
         raise ValueError("DataFrame must contain a 'portfolio_return' column.")
+    if init_capital <= 0:
+        raise ValueError("Initial capital must be greater than 0.")
+    if 0 >= max_dd >= 1:
+        raise ValueError("Maximum drawdown must be between 0 and 1 (%).")
 
-    cumulative_returns = (1 + portfolio_return["portfolio_return"]).cum_prod()
-    drawdown = (cumulative_returns - cumulative_returns.cum_max()) / cumulative_returns.cum_max()
+    equity = init_capital
+    peak = init_capital
+    stopped=False
+    equity_values = []
+    adjusted_returns = []
+    drawdowns = []
 
-    # Zeroes all remaining returns after the drawdown exceeds the maximum allowed drawdown
-    portfolio_return = portfolio_return.with_columns(
-        pl.when(drawdown < -max_dd).then(0.0).otherwise(pl.col("portfolio_return")).alias("portfolio_return")
+    for period_return in portfolio_return["portfolio_return"].to_list():
+        if stopped:
+            adjusted_return = 0.0
+        else:
+            previous_equity = equity
+            next_equity = equity * (1 + period_return)
+            peak = max(peak, next_equity)
+            stop_level = peak * (1-max_dd)
+
+            # Assumes the portfolio can immediately identify and exit all positions at the same time,
+            #without considering fills, slippage, etc.
+            if next_equity < stop_level:
+                equity = stop_level 
+                adjusted_return = next_equity/previous_equity-1
+                stopped=True
+            else:
+                adjusted_return = period_return
+            equity = next_equity
+        equity_values.append(equity)
+        adjusted_returns.append(adjusted_return)
+        drawdowns.append(equity/peak-1)
+
+    return portfolio_return.with_columns(
+        pl.Series("portfolio_return", adjusted_returns),
+        pl.Series("cumulative_returns", equity_values),
+        pl.Series("drawdown", drawdowns)
     )
-
-    # Returns the modified portfolio return DataFrame
-    return portfolio_return
 
 
 
