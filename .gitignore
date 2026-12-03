@@ -1,0 +1,8 @@
+# Environment variables and private secrets
+.env
+*.env
+
+
+
+
+

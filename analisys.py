@@ -44,28 +44,6 @@ def calculate_analysis(data, corr_window=30, ma_window=200, threshold=0.0, risk_
 
     return metrics
 
-# Creates a portfolio with equal weights or adjusted by ATR of all tickers and calculates the rolling correlation of the portfolio with each ticker
-
-# def calculate_portfolio_correlation(data, price_input="close"): # data contains returns of all tickers 
-#     # Identifies data's tickers
-#     tickers = [col for col in data.columns if col not in ['date']]
-
-#     # Garantees ordering by date and calculates daily returns if price_input is "close"
-#     if "date" not in data.columns:
-#         raise ValueError("DataFrame must contain a 'date' column.")
-
-#     returns = data.sort("date").select(
-#         [pl.col("date")] + (
-#             [pl.col(t).pct_change().alias(t) for t in tickers] if price_input == "close" 
-#             else [pl.col(t) for t in tickers]
-#         )
-#     )
-
-#     corr = returns.with_columns(pl.col(pl.Float32, pl.Float64).replace({float("inf"): 0.0,
-#                                                                            float("-inf"): 0.0}))
-
-#     return corr, tickers
-
 
 def calculate_portfolio_correlation_and_return(data, equal_weighted=True, corr_window=30):
     if corr_window < 2:

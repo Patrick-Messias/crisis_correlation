@@ -1,4 +1,6 @@
-import polars as pl, yfinance as yf
+import os, polars as pl, yfinance as yf
+from fredapi import Fred
+fred = Fred(api_key=os.getenv("fred_api_key"))
 
 timeframe_dict = {
     "1d": {"1d", "d1", "d", "daily", "day", "1 day"},
@@ -14,9 +16,17 @@ def normalize_timeframe(timeframe: str) -> str:
             return canonical
     raise ValueError(f"Unsupported timeframe: {timeframe!r}")
 
-def load_yf(ticker, price, timeframe, start, end, output="price"):
-    tic = yf.Ticker(ticker)
-    df = tic.history(interval=timeframe, start=start, end=end, auto_adjust=True)
+def load_yf(ticker, price, timeframe, start, end, output="price", expected_tf={'1d': '1d', '1w': '1wk', '1m': '1mo'}):
+    # Gets correct tf for this method
+    tf = timeframe
+    if timeframe in expected_tf:
+        tf = expected_tf[timeframe]
+
+    try:
+        tic = yf.Ticker(ticker)
+        df = tic.history(interval=tf, start=start, end=end, auto_adjust=True)
+    except:
+        return None
     if df.empty: return None
 
     price_col = None
@@ -44,14 +54,24 @@ def load_yf(ticker, price, timeframe, start, end, output="price"):
 
     return pl.from_pandas(df) if not df.empty else None
 
-def load_fred(ticker, price, timeframe, start, end, output="price"):
-    return None
+def load_fred(ticker, price, timeframe, start, end, output="price", expected_tf={'1d': 'd', '1w': 'w', '1m': 'm'}):
+    # Gets correct tf for this method
+    tf = timeframe
+    if timeframe in expected_tf:
+        tf = expected_tf[timeframe]
+
+    try:
+        series_data = fred.get_series(series_id=ticker, frequency=tf)
+    except:
+        return None
+
+    return series_data if not series_data.empty else None
 
 met_list = [load_yf, load_fred]
 def load_data(data: pl.DataFrame, ticker: str, price: str="close", timeframe="1d", start: str="2000-01-01", end: str=None, output: str="price"): # Returns df with each column a ticker and each line a price
     df = None
     timeframe = normalize_timeframe(timeframe)
-    
+
     for met in met_list:
         if df is None: df = met(ticker, price, timeframe, start, end, output)
 
