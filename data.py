@@ -16,6 +16,29 @@ def normalize_timeframe(timeframe: str) -> str:
             return canonical
     raise ValueError(f"Unsupported timeframe: {timeframe!r}")
 
+
+def _apply_output(series, output):
+    if output == "pct_change":
+        return series.pct_change(fill_method=None).fillna(0)
+    if output == "cumulative_return":
+        returns = series.pct_change(fill_method=None).fillna(0)
+        return ((1 + returns).cumprod() - 1) * 100
+    if output != "price":
+        raise ValueError(
+            f"Unsupported output: {output!r}. "
+            "Use 'price', 'pct_change', or 'cumulative_return'."
+        )
+    return series
+
+
+def _to_polars_frame(series, ticker):
+    observations = series.rename(ticker).rename_axis("date").reset_index()
+    return pl.from_pandas(observations).with_columns(
+        pl.col("date").cast(pl.Date),
+        pl.col(ticker).cast(pl.Float64),
+    )
+
+
 def load_yf(ticker, price, timeframe, start, end, output="price", expected_tf={'1d': '1d', '1w': '1wk', '1m': '1mo'}):
     # Gets correct tf for this method
     tf = timeframe
@@ -37,22 +60,8 @@ def load_yf(ticker, price, timeframe, start, end, output="price", expected_tf={'
 
     if price_col is None: return None
 
-    df = df[[price_col]].rename(columns={price_col: ticker})
-
-    if output == "pct_change":
-        df[ticker] = df[ticker].pct_change(fill_method=None).fillna(0)
-    elif output == "cumulative_return":
-        returns = df[ticker].pct_change(fill_method=None).fillna(0)
-        df[ticker] = ((1 + returns).cumprod() - 1) * 100
-    elif output != "price":
-        raise ValueError(
-            f"Unsupported output: {output!r}. "
-            "Use 'price', 'pct_change', or 'cumulative_return'."
-        )
-
-    df = df.rename_axis("date").reset_index()
-
-    return pl.from_pandas(df) if not df.empty else None
+    series = _apply_output(df[price_col], output)
+    return _to_polars_frame(series, ticker)
 
 def load_fred(ticker, price, timeframe, start, end, output="price", expected_tf={'1d': 'd', '1w': 'w', '1m': 'm'}):
     # Gets correct tf for this method
@@ -61,11 +70,20 @@ def load_fred(ticker, price, timeframe, start, end, output="price", expected_tf=
         tf = expected_tf[timeframe]
 
     try:
-        series_data = fred.get_series(series_id=ticker, frequency=tf)
+        series_data = fred.get_series(
+            series_id=ticker,
+            observation_start=start,
+            observation_end=end,
+            frequency=tf,
+        )
     except:
         return None
 
-    return series_data if not series_data.empty else None
+    if series_data.empty:
+        return None
+
+    series_data = _apply_output(series_data, output)
+    return _to_polars_frame(series_data, ticker)
 
 met_list = [load_yf, load_fred]
 def load_data(data: pl.DataFrame, ticker: str, price: str="close", timeframe="1d", start: str="2000-01-01", end: str=None, output: str="price"): # Returns df with each column a ticker and each line a price

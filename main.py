@@ -2,7 +2,7 @@ import polars as pl
 
 from data import load_data
 from plots import plot_lines
-from analisys import calculate_analysis, calculate_portfolio_correlation_and_return, simulate_portfolio_account
+from analisys import get_df_tickers, calculate_portfolio_roll_corr, calculate_portfolio_cov_and_return, simulate_portfolio_account
 
 
 """
@@ -32,24 +32,28 @@ TEST METHOD
 
 """
 
-tickers = ["VIXCLS"] #"AAPL", "MSFT", "GOOG", 
+tickers = ["AAPL", "MSFT", "GOOG", "VIXCLS"] # 
 timeframe = "1d"
 data = pl.DataFrame()
 
 for tic in tickers:
     data = load_data(data, tic, price="close", output="price", timeframe=timeframe)
 
-port_corr, tickers = calculate_portfolio_correlation_and_return(data, equal_weighted=False, corr_window=21)
+tickers = get_df_tickers(data)
 
-port_acc_ret = simulate_portfolio_account(port_corr, init_capital=100000.0, max_dd=0.75)
-print(port_acc_ret)
-plot_lines(port_acc_ret, specific_column="cumulative_returns", crises=True, title="Portfolio Adjusted by Correlation Returns", ylabel="Acumulated Return (%)",)
+corr = calculate_portfolio_roll_corr(data=data, tickers=tickers, corr_window=21)
+print(corr)
+
+# port_corr = calculate_portfolio_cov_and_return(data=data, tickers=tickers, equal_weighted=False, corr_window=21)
+# port_acc_ret = simulate_portfolio_account(port_corr, init_capital=100000.0, max_dd=0.75)
+# print(port_acc_ret)
+# plot_lines(port_acc_ret, specific_column="cumulative_returns", crises=True, title="Portfolio Adjusted by Correlation Returns", ylabel="Acumulated Return (%)",)
 
 
 """ TODO
 XXX 1. Separate calculate correlation and returns for portfolio
 XXX 2. Add method to calculate realistically portfolio's drawdown and stop loss
-3. Work on FRED data func to 
+XXX 3. Work on FRED data func to 
 4. Func to calculate delta (corr crise - corr normal) and (ret crisis - ret normal) NOTE do not compare to avg
 5. Define multiple assets in different sectors and groups
 6. Plot corr outside crises vs during crises

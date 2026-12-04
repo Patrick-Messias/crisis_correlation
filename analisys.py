@@ -1,6 +1,7 @@
 import polars as pl, numpy as np
 from plots import plot_lines
 from scipy.optimize import minimize
+from itertools import combinations
 
 # Metrics (sharpe, sortino, drawdown)
 # risk-free rate (\(R_{f}\)) in the Sharpe ratio is typically represented by the yield on short-term government 
@@ -29,9 +30,10 @@ def calculate_ma_market_regime(returns, ma_window=200, threshold=0.0):
     ma = cumulative_returns.rolling(window=ma_window).mean()
     return returns.where(cumulative_returns > ma + threshold, 1).where(cumulative_returns < ma - threshold, -1).fill_null(0)
 
-# Rolling correlation between all tickers
-def calculate_rolling_correlation(data, corr_window=30):
-    return data.rolling(corr_window).corr()
+# Gets tickers from pl.DataFrame [date, ticker, ticker]
+def get_df_tickers(data):
+    tickers = [col for col in data.columns if col not in ['date']]
+    return tickers
 
 def calculate_analysis(data, corr_window=30, ma_window=200, threshold=0.0, risk_free_rate=0.0, maximum_dd=True, percentile=0.05):
     # Calculates metrics for each ticker
@@ -45,14 +47,59 @@ def calculate_analysis(data, corr_window=30, ma_window=200, threshold=0.0, risk_
     return metrics
 
 
-def calculate_portfolio_correlation_and_return(data, equal_weighted=True, corr_window=30):
+def calculate_portfolio_roll_corr(data, tickers, corr_window=21):
     if corr_window < 2:
         raise ValueError("corr_window must be greater or equal to 2.")
     if data.is_empty() or "date" not in data.columns:
         raise ValueError("DataFrame must contain a 'date' column and at least one ticker column.")
+    if not tickers:
+        raise ValueError("Tickers DataFrame empty.")
+    
+    # Cleaning NaN/Nulls, keeps date where all assets have price data 
+    prices = data.sort("date").select(
+        ["date", *tickers]
+    ).drop_nulls(subset=tickers)
 
-    # Gets tickers from data
-    tickers = [col for col in data.columns if col not in ['date']]
+    # Calculating percentage change between daily returns
+    returns = prices.select(
+        ["date"] + [
+            pl.col(t).pct_change().alias(t)
+            for t in tickers
+        ]
+    ).with_columns([
+        pl.when(pl.col(t).is_finite())
+        .then(pl.col(t))
+        .otherwise(None)
+        .alias(t)
+        for t in tickers
+    ]).drop_nulls(subset=tickers)
+
+    rolling_correlations = [
+        pl.rolling_corr(
+            pl.col(asset_a), pl.col(asset_b),
+            window_size=corr_window
+        ).alias(f"corr_{asset_a}_{asset_b}")
+        for asset_a, asset_b in combinations(tickers, 2)
+    ]
+    
+    return returns.select(["date", *rolling_correlations])
+
+
+
+
+
+
+
+
+# Calculates moving covariances to optimize minimum variance and returns 
+def calculate_portfolio_cov_and_return(data, tickers, equal_weighted=True, corr_window=21):
+    if corr_window < 2:
+        raise ValueError("corr_window must be greater or equal to 2.")
+    if data.is_empty() or "date" not in data.columns:
+        raise ValueError("DataFrame must contain a 'date' column and at least one ticker column.")
+    if not tickers:
+        raise ValueError("Tickers DataFrame empty.")
+
     
     # Keeps date where all assets have price data 
     prices = data.sort("date").select(
@@ -93,8 +140,7 @@ def calculate_portfolio_correlation_and_return(data, equal_weighted=True, corr_w
 
     return returns.select("date").with_columns(
         pl.Series("portfolio_return", portfolio_returns)
-    ), tickers
-
+    )
 
 # Simulates portfolio returns based on return of calculate_portfolio_correlation, simulating drawdown account stop loss
 def simulate_portfolio_account(portfolio_return, init_capital=100000.0, max_dd=0.9): 
