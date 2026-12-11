@@ -2,6 +2,8 @@ import polars as pl, numpy as np
 from plots import plot_lines
 from scipy.optimize import minimize
 from itertools import combinations
+from data import load_data
+from bisect import bisect_left
 
 # Metrics (sharpe, sortino, drawdown)
 # risk-free rate (\(R_{f}\)) in the Sharpe ratio is typically represented by the yield on short-term government 
@@ -16,8 +18,8 @@ def calculate_sortino_ratio(returns, risk_free_rate=0.0):
     return excess_returns.mean() / downside_returns.std()
 
 def calculate_drawdown(returns, maximum_dd=True, percentile=0.05):
-    cumulative_returns = (1+returns).cumprod()
-    peak = cumulative_returns.cummax()
+    cumulative_returns = (1+returns).cum_prod()
+    peak = cumulative_returns.cum_max()
     drawdown = (cumulative_returns - peak) / peak
     if maximum_dd: 
         return drawdown.min()
@@ -85,8 +87,75 @@ def calculate_portfolio_roll_corr(data, tickers, corr_window=21):
     return returns.select(["date", *rolling_correlations])
 
 
+# Uses assets_data to get the usable dates and 
+def calculate_crisis_regime_vix(vix_data, vix_limit=30, vix_ticker="VIXCLS"):
+    if vix_data is None:
+        vix_df = pl.DataFrame()
+        vix_df = load_data(vix_df, vix_ticker)
+    else: vix_df = vix_data
 
+    # Calculates regime vix >= vix_limit
+    vix_regime = vix_df.with_columns(
+        pl.when(pl.col(vix_ticker) >= vix_limit).then(1)
+        .otherwise(0)
+        .alias("vix_regime")
+    )
+    return vix_regime
 
+def calculate_crisis_regime_spdd(sp_data, dd_limit=0.2, sp_ticker="^GSPC"):
+    if sp_data is None:
+        sp_df = pl.DataFrame()
+        sp_df = load_data(sp_df, sp_ticker)
+    else: sp_df = sp_data
+
+    # Calculates rolling peaks and drawdown
+    all_time_peak = sp_df.with_columns(
+        all_time_peak=pl.col(sp_ticker).cum_max()
+    )
+
+    all_time_peak = all_time_peak.with_columns(
+        drawdown=(pl.col("all_time_peak") - pl.col(sp_ticker)) / pl.col("all_time_peak") 
+    )
+
+    spdd_regime = all_time_peak.with_columns(
+        pl.when(pl.col("drawdown") >= dd_limit).then(1)
+        .otherwise(0)
+        .alias("spdd_regime")
+    )
+    print(spdd_regime)
+    return spdd_regime
+
+def calculate_crisis_regime_dates(data, crisis_df, prior_len=63, after_len=63):
+    if data is None:raise ValueError("No data")
+    if crisis_df is None: raise ValueError("No crisis dates")
+    if any(col not in crisis_df.columns for col in ["name", "date"]): raise ValueError(f"crisis dates missing columns")
+
+    regime = data.sort("date")
+    dates = (
+        regime.select(pl.col("date").cast(pl.Date)).get_column("date")
+        .to_list())
+    if len(dates) != len(set(dates)): raise ValueError("Dates must have only one line for each date")
+
+    flags = [0] * len(dates)
+    events = crisis_df.select(
+        "name", pl.col("date").cast(pl.Date)
+    ).iter_rows(named=True)
+
+    # Creates date zone [date - prior len : date + after len]
+    for event in events:
+        ev_date = event["date"]
+
+        if ev_date < dates[0] or ev_date > dates[-1]:
+            raise ValueError("Event date outside window period")
+    
+        ev_idx = bisect_left(dates, ev_date)
+        in_idx = max(0, ev_idx - prior_len)
+        en_idx = min(len(dates)-1, ev_idx+after_len)
+
+        for idx in range(in_idx, en_idx+1):
+            flags[idx] = 1
+
+    return regime.with_columns(pl.Series("regime", flags))
 
 
 

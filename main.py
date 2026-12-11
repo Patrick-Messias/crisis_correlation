@@ -2,7 +2,7 @@ import polars as pl
 
 from data import load_data
 from plots import plot_lines
-from analisys import get_df_tickers, calculate_portfolio_roll_corr, calculate_portfolio_cov_and_return, simulate_portfolio_account
+from analisys import get_df_tickers, calculate_portfolio_roll_corr, calculate_crisis_regime_dates, calculate_crisis_regime_vix, calculate_crisis_regime_spdd
 
 
 """
@@ -36,13 +36,26 @@ tickers = ["AAPL", "MSFT", "GOOG", "VIXCLS"] #
 timeframe = "1d"
 data = pl.DataFrame()
 
+#vix_regime = calculate_crisis_regime_vix(None)
+#spdd_regime = calculate_crisis_regime_spdd(None)
+
 for tic in tickers:
     data = load_data(data, tic, price="close", output="price", timeframe=timeframe)
+
+crisis_df = pl.DataFrame({
+    "name": ["lehman_brothers"], 
+    "date": ["2008-09-15"] })
+dates_regime = calculate_crisis_regime_dates(data, crisis_df)
+print(dates_regime)
+
+
+
 
 tickers = get_df_tickers(data)
 
 corr = calculate_portfolio_roll_corr(data=data, tickers=tickers, corr_window=21)
-print(corr)
+plot_lines(corr, specific_column=None, crises=True, title="Rolling Correlations", ylabel="",)
+
 
 # port_corr = calculate_portfolio_cov_and_return(data=data, tickers=tickers, equal_weighted=False, corr_window=21)
 # port_acc_ret = simulate_portfolio_account(port_corr, init_capital=100000.0, max_dd=0.75)
@@ -51,15 +64,16 @@ print(corr)
 
 
 """ TODO
-XXX 1. Separate calculate correlation and returns for portfolio
-XXX 2. Add method to calculate realistically portfolio's drawdown and stop loss
-XXX 3. Work on FRED data func to 
-4. Func to calculate delta (corr crise - corr normal) and (ret crisis - ret normal) NOTE do not compare to avg
-5. Define multiple assets in different sectors and groups
-6. Plot corr outside crises vs during crises
-7. Plot moving corr with multiple windows
-8. Plot individual assets returns, vol and corr during crises vs outside crises to check if one asset is driving the corr
-9. Answer if correlation is higher during crises and if so, do they have a significant impact on portfolio performance
+XXX Separate calculate correlation and returns for portfolio
+XXX Add method to calculate realistically portfolio's drawdown and stop loss
+XXX Work on FRED data func to 
+ Create df with times of crisis to compared to
+ Func to calculate delta (corr crise - corr normal) and (ret crisis - ret normal) NOTE do not compare to avg
+ Define multiple assets in different sectors and groups
+ Plot corr outside crises vs during crises
+ Plot moving corr with multiple windows
+ Plot individual assets returns, vol and corr during crises vs outside crises to check if one asset is driving the corr
+ Answer if correlation is higher during crises and if so, do they have a significant impact on portfolio performance
 
 """
 
