@@ -1,6 +1,8 @@
 # Environment variables and private secrets
 .env
 *.env
+/dados/ita_ppp_2020.tif
+/dados/isole-latest.osm.pbf
 
 
 
