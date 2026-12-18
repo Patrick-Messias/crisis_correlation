@@ -100,7 +100,7 @@ def calculate_crisis_regime_vix(vix_data, vix_limit=30, vix_ticker="VIXCLS"):
         .otherwise(0)
         .alias("vix_regime")
     )
-    return vix_regime
+    return vix_regime.select(["date"]+["vix_regime"])
 
 def calculate_crisis_regime_spdd(sp_data, dd_limit=0.2, sp_ticker="^GSPC"):
     if sp_data is None:
@@ -122,8 +122,8 @@ def calculate_crisis_regime_spdd(sp_data, dd_limit=0.2, sp_ticker="^GSPC"):
         .otherwise(0)
         .alias("spdd_regime")
     )
-    print(spdd_regime)
-    return spdd_regime
+
+    return spdd_regime.select(["date"]+["spdd_regime"])
 
 def calculate_crisis_regime_dates(data, crisis_df, prior_len=63, after_len=63):
     if data is None:raise ValueError("No data")
@@ -154,12 +154,137 @@ def calculate_crisis_regime_dates(data, crisis_df, prior_len=63, after_len=63):
 
         for idx in range(in_idx, en_idx+1):
             flags[idx] = 1
+        regime = regime.with_columns(pl.Series("dt_regime", flags))
 
-    return regime.with_columns(pl.Series("regime", flags))
+    return regime.select(["date"]+["dt_regime"])
+
+
+def calc_crisis_delta(asset_df, corr_df, crises_regime_df, asset_tickers): # Calcula delta de cada tipo
+    # crises = crises_df.columns[1]
+    # if crises == "vix_regime": print("vix_regime")
+    # if crises == "spdd_regime":   print("spdd_regime")
+    # if crises == "dt_regime": print("dt_regime")
+
+    frames = {
+        "asset_df": asset_df,
+        "corr_df": corr_df,
+        "crisis_df": crises_regime_df
+    }
+    for name, frame in frames.items():
+        if frame is None or frame.is_empty():
+            raise ValueError(f"{name} empty.")
+        if "date" not in frame.columns:
+            raise ValueError(f'{name} needs column "date".')
+    if not asset_tickers:
+        raise ValueError("missing asset_tickers.")
+
+    missing_tickers = [ ticker for ticker in asset_tickers
+                       if ticker not in asset_df.columns]
+    if missing_tickers: raise ValueError(f"Assets missing in asset_data: {missing_tickers}.")
+
+    corr_cols = [col for col in corr_df.columns if col != "date"]
+    if not corr_cols: raise ValueError("corr_df missing correlation columns.")
+
+    regime_cols = [col for col in crises_regime_df.columns if col != "date"]
+    if len(regime_cols) != 1:
+        raise ValueError('crisis_regime must contain "date" and at least one other column')
+
+    # Daily returns
+    prices=(asset_df.sort("date").select(["date", *asset_tickers]).drop_nulls(subset=asset_tickers)
+    )
+    returns = prices.select(["date"] + [pl.col(ticker).pct_change().alias(ticker)
+                                        for ticker in asset_tickers  ]
+    ).with_columns([
+        pl.when(pl.col(ticker).is_finite()).then(pl.col(ticker)).otherwise(None).alias(ticker)
+        for ticker in asset_tickers
+    ]).drop_nulls(subset=asset_tickers)
+
+    portfolio_returns = returns.select("date", pl.mean_horizontal([
+        pl.col(ticker) for ticker in asset_tickers
+    ]).alias("portfolio_return"))
+
+    correlations = corr_df.select(["date", *corr_cols]).with_columns(pl.col("date").cast(pl.Date))
+    portfolio_returns = portfolio_returns.with_columns(pl.col("date").cast(pl.Date))
+    regime = crises_regime_df.select(pl.col("date").cast(pl.Date),
+                                     pl.col(regime_cols[0]).cast(pl.Int8).alias("is_crisis"))
+
+    comparison = (correlations
+                  .join(portfolio_returns, on="date", how="inner")
+                  .join(regime, on="date", how="inner")
+                  .filter(pl.col("is_crisis").is_in([0,1]))
+                  )
+    if comparison.is_empty():
+        raise ValueError("No date in commun between data and regimes")
+
+    metrics = corr_cols + ["portfolio_return"]
+    grouped = comparison.group_by("is_crisis").agg(
+        [pl.col(metric).mean().alias(metric) for metric in metrics]
+    )
+    values = {row["is_crisis"]: row for row in grouped.to_dicts()}
+
+    if 0 not in values or 1 not in values:
+        raise ValueError("Crisis without values")
+    for metric in metrics:
+        if values[0][metric] is None or values[1][metric] is None:
+            raise ValueError(f'No valid values of "{metric}" on both regimes')
+
+    return {
+        "crise": {metric: values[1][metric] for metric in metrics},
+        "normal": {metric: values[0][metric] for metric in metrics},
+        "delta": {metric: values[1][metric] - values[0][metric] for metric in metrics}
+    }
 
 
 
 
+
+
+# Simulates portfolio returns based on return of calculate_portfolio_correlation, simulating drawdown account stop loss
+def simulate_portfolio_account(portfolio_return, init_capital=100000.0, max_dd=0.9): 
+    if portfolio_return.is_empty() or "portfolio_return" not in portfolio_return.columns:
+        raise ValueError("DataFrame must contain a 'portfolio_return' column.")
+    if init_capital <= 0:
+        raise ValueError("Initial capital must be greater than 0.")
+    if 0 >= max_dd >= 1:
+        raise ValueError("Maximum drawdown must be between 0 and 1 (%).")
+
+    equity = init_capital
+    peak = init_capital
+    stopped=False
+    equity_values = []
+    adjusted_returns = []
+    drawdowns = []
+
+    for period_return in portfolio_return["portfolio_return"].to_list():
+        if stopped:
+            adjusted_return = 0.0
+        else:
+            previous_equity = equity
+            next_equity = equity * (1 + period_return)
+            peak = max(peak, next_equity)
+            stop_level = peak * (1-max_dd)
+
+            # Assumes the portfolio can immediately identify and exit all positions at the same time,
+            #without considering fills, slippage, etc.
+            if next_equity < stop_level:
+                equity = stop_level 
+                adjusted_return = next_equity/previous_equity-1
+                stopped=True
+            else:
+                adjusted_return = period_return
+            equity = next_equity
+        equity_values.append(equity)
+        adjusted_returns.append(adjusted_return)
+        drawdowns.append(equity/peak-1)
+
+    return portfolio_return.with_columns(
+        pl.Series("portfolio_return", adjusted_returns),
+        pl.Series("cumulative_returns", equity_values),
+        pl.Series("drawdown", drawdowns)
+    )
+
+
+"""
 # Calculates moving covariances to optimize minimum variance and returns 
 def calculate_portfolio_cov_and_return(data, tickers, equal_weighted=True, corr_window=21):
     if corr_window < 2:
@@ -211,52 +336,10 @@ def calculate_portfolio_cov_and_return(data, tickers, equal_weighted=True, corr_
         pl.Series("portfolio_return", portfolio_returns)
     )
 
-# Simulates portfolio returns based on return of calculate_portfolio_correlation, simulating drawdown account stop loss
-def simulate_portfolio_account(portfolio_return, init_capital=100000.0, max_dd=0.9): 
-    if portfolio_return.is_empty() or "portfolio_return" not in portfolio_return.columns:
-        raise ValueError("DataFrame must contain a 'portfolio_return' column.")
-    if init_capital <= 0:
-        raise ValueError("Initial capital must be greater than 0.")
-    if 0 >= max_dd >= 1:
-        raise ValueError("Maximum drawdown must be between 0 and 1 (%).")
-
-    equity = init_capital
-    peak = init_capital
-    stopped=False
-    equity_values = []
-    adjusted_returns = []
-    drawdowns = []
-
-    for period_return in portfolio_return["portfolio_return"].to_list():
-        if stopped:
-            adjusted_return = 0.0
-        else:
-            previous_equity = equity
-            next_equity = equity * (1 + period_return)
-            peak = max(peak, next_equity)
-            stop_level = peak * (1-max_dd)
-
-            # Assumes the portfolio can immediately identify and exit all positions at the same time,
-            #without considering fills, slippage, etc.
-            if next_equity < stop_level:
-                equity = stop_level 
-                adjusted_return = next_equity/previous_equity-1
-                stopped=True
-            else:
-                adjusted_return = period_return
-            equity = next_equity
-        equity_values.append(equity)
-        adjusted_returns.append(adjusted_return)
-        drawdowns.append(equity/peak-1)
-
-    return portfolio_return.with_columns(
-        pl.Series("portfolio_return", adjusted_returns),
-        pl.Series("cumulative_returns", equity_values),
-        pl.Series("drawdown", drawdowns)
-    )
 
 
 
+"""
 
 
 
